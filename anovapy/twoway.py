@@ -12,6 +12,8 @@ from typing import Any, Literal
 import numpy as np
 from scipy.stats import boxcox, chi2, f, rankdata, studentized_range, t, ttest_ind
 
+from anovapy.p_adjust import PValueAdjustmentMethod, adjust_pvalue
+
 __all__ = [
     "art",
     "artc",
@@ -764,6 +766,7 @@ def pairwise_welch(
     dependent: np.typing.ArrayLike,
     *,
     term: Literal["factor_a", "factor_b", "interaction"] = "factor_a",
+    adjust: PValueAdjustmentMethod = "holm",
     nan_policy: Literal["propagate", "omit", "raise"] = "propagate",
 ) -> WelchResult:
     """
@@ -784,6 +787,8 @@ def pairwise_welch(
         - 'factor_a': Pairwise comparisons across Factor A levels.
         - 'factor_b': Pairwise comparisons across Factor B levels.
         - 'interaction': Pairwise comparisons across all Factor A x B cell combinations.
+    adjust : PValueAdjustmentMethod
+        A valid p-value adjustment method defined in `anovapy.p_adjust.PValueAdjustmentMethod`. Defaults to 'holm'.
     nan_policy : {'propagate', 'omit', 'raise'}
         Defines how to handle NaN inputs. Defaults to 'propagate'
 
@@ -892,16 +897,7 @@ def pairwise_welch(
 
     # finally adjust
     res_pvals = np.array(res_pvals)
-    m = len(res_pvals)
-    order = np.argsort(res_pvals)
-    sorted_p = res_pvals[order]
-
-    adjusted_sorted = np.minimum(
-        np.maximum.accumulate(sorted_p * (m - np.arange(m))), 1.0
-    )
-
-    adjusted = np.empty_like(adjusted_sorted)
-    adjusted[order] = adjusted_sorted
+    adjusted = adjust_pvalue(res_pvals, adjust)
 
     return WelchResult(comparisons=comp, statistic=res_stats, pvalue=adjusted)
 
@@ -1429,7 +1425,7 @@ def artc(
     *,
     term: Literal["factor_a", "factor_b", "interaction"] = "factor_a",
     interaction: bool = False,
-    adjust: Literal["holm", "bonferroni", "none"] = "holm",
+    adjust: PValueAdjustmentMethod = "holm",
     nan_policy: Literal["propagate", "omit", "raise"] = "propagate",
 ) -> ARTContrastResult:
     """
@@ -1447,7 +1443,7 @@ def artc(
         The effect/factor for which pairwise contrasts are tested. Default is 'factor_a'.
     interaction : bool, optional
         Whether to test differences of differences on data that has been aligned-and-ranked using the original ART method. Default is False. **WARNING: this functionality has not yet been implemented and when set to `True` a `NotImplementedError` will be thrown!**
-    adjust : {'holm', 'bonferroni', 'none'}, optional
+    adjust : PValueAdjustmentMethod, optional
         P-value adjustment method for multiple comparisons. Default is 'holm'.
     nan_policy : {'propagate', 'omit', 'raise'}, optional
         Defines how to handle NaNs in input data. Default is 'propagate'.
@@ -1475,8 +1471,8 @@ def artc(
     .. [1] Elkin, L. A., Kay, M., Higgins, J. J., & Wobbrock, J. O. (2021). An aligned rank transform procedure for multifactor contrast tests. The 34th Annual ACM Symposium on User Interface Software and Technology. https://doi.org/10.1145/3472749.3474784
     """
     # make factor_a and factor_b string so concatenation is simpler
-    factor_a = np.asarray(factor_a)
-    factor_b = np.asarray(factor_b)
+    factor_a = np.asarray(factor_a, dtype=str)
+    factor_b = np.asarray(factor_b, dtype=str)
     dependent = np.asarray(dependent)
 
     # check nan values
@@ -1728,24 +1724,11 @@ def artc(
         res_pvals.append(unadj_p_value)
 
     # adjust p-values
-    n_tests = len(res_pvals)
+    # n_tests = len(res_pvals)
 
     res_pvals = np.array(res_pvals)
 
-    if adjust == "bonferroni":
-        adjusted_p = np.minimum(1.0, res_pvals * n_tests)
-    elif adjust == "holm":
-        sorted_idx = np.argsort(res_pvals)
-        sorted_p = res_pvals[sorted_idx]
-        adjusted_p = np.empty_like(res_pvals)
-
-        current_min = 0.0
-        for i, idx in enumerate(sorted_idx):
-            val = sorted_p[i] * (n_tests - i)
-            current_min = max(current_min, val)
-            adjusted_p[idx] = min(1.0, current_min)
-    else:  # adjust == 'none'
-        adjusted_p = res_pvals
+    adjusted_p = adjust_pvalue(res_pvals, adjust)
 
     return ARTContrastResult(
         comparisons=res_comparisons, statistic=res_stats, pvalue=adjusted_p, df=res_df
